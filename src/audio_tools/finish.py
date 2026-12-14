@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import tempfile
 from dataclasses import dataclass
 import math
 from pathlib import Path
@@ -10,6 +12,7 @@ import numpy as np
 
 from audio_tools import AudioToolsError
 from audio_tools.files import (
+    inspect_wav_header,
     read_pcm16_wav,
     validate_output_path,
     write_pcm16_wav_atomic,
@@ -95,6 +98,19 @@ def remove_dc_offset(samples: np.ndarray) -> np.ndarray:
     return samples - np.mean(samples, axis=0, keepdims=True)
 
 
+def pitch_shift(samples: np.ndarray, pitch: float) -> np.ndarray:
+    """Resample each channel via linear interpolation (>1 raises/shortens, <1 lowers/lengthens)."""
+    if pitch == 1.0:
+        return samples
+    if pitch <= 0.0:
+        raise AudioToolsError(f"Pitch ratio must be positive, got {pitch}")
+    n_frames, n_channels = samples.shape
+    new_len = max(1, int(round(n_frames / pitch)))
+    x_old = np.arange(n_frames, dtype=np.float64)
+    x_new = np.arange(new_len, dtype=np.float64) * pitch
+    return np.column_stack([np.interp(x_new, x_old, samples[:, ch]) for ch in range(n_channels)])
+
+
 def apply_fades(samples: np.ndarray, sample_rate: int) -> np.ndarray:
     """Apply 4 ms linear fade-in and 20 ms cosine fade-out (each capped at len // 4)."""
     n_frames = len(samples)
@@ -142,10 +158,61 @@ def match_loudness(
     return SOFT_CEILING * np.tanh(gain * samples / SOFT_CEILING)
 
 
+def _run_subprocess(cmd: list[str], binary_name: str) -> None:
+    """Run an external binary and translate missing/failing invocations to AudioToolsError."""
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, text=True)
+    except FileNotFoundError as exc:
+        raise AudioToolsError(f"Required binary '{binary_name}' not found on PATH") from exc
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "").strip()
+        suffix = f": {detail}" if detail else ""
+        raise AudioToolsError(
+            f"'{binary_name}' failed with exit code {exc.returncode}{suffix}"
+        ) from exc
+
+
+def _load_for_finish(
+    input_path: Path,
+    *,
+    rate: int | None,
+    mono: bool,
+) -> tuple[np.ndarray, int, int]:
+    """Load input WAV as 16-bit PCM, converting via afconvert only if rate/channels differ."""
+    in_rate, in_channels = inspect_wav_header(input_path)
+    target_rate = rate if rate is not None else in_rate
+    target_channels = 1 if mono else in_channels
+
+    if target_rate == in_rate and target_channels == in_channels:
+        return read_pcm16_wav(input_path)
+
+    with tempfile.TemporaryDirectory(prefix="audio_tools_") as tmp_dir:
+        converted_path = Path(tmp_dir) / "converted.wav"
+        _run_subprocess(
+            [
+                "afconvert",
+                "-f",
+                "WAVE",
+                "-d",
+                f"LEI16@{target_rate}",
+                "-c",
+                str(target_channels),
+                str(input_path),
+                str(converted_path),
+            ],
+            "afconvert",
+        )
+        return read_pcm16_wav(converted_path)
+
+
 def finish_clip(
     input_path: Path,
     out_path: Path,
     *,
+    rate: int | None = None,
+    mono: bool = False,
+    pitch: float = 1.0,
+    play: bool = False,
     force: bool = False,
     reference_path: Path | None = None,
     target_rms: float | None = None,
@@ -153,13 +220,21 @@ def finish_clip(
     """Run the core `audio finish` pipeline and write output atomically."""
     if reference_path is not None and target_rms is not None:
         raise AudioToolsError("Cannot specify both reference_path and target_rms")
+    if rate is not None and rate <= 0:
+        raise AudioToolsError(f"Sample rate must be positive, got {rate}")
+    if pitch <= 0.0:
+        raise AudioToolsError(f"Pitch ratio must be positive, got {pitch}")
 
     protected_inputs = [input_path]
     if reference_path is not None:
         protected_inputs.append(reference_path)
     validate_output_path(out_path, protected_inputs, force=force)
 
-    samples, sample_rate, nchannels = read_pcm16_wav(input_path)
+    samples, sample_rate, nchannels = _load_for_finish(
+        input_path,
+        rate=rate,
+        mono=mono,
+    )
 
     resolved_target_rms = target_rms
     if reference_path is not None:
@@ -170,11 +245,14 @@ def finish_clip(
 
     processed = trim_silence(samples, sample_rate)
     processed = remove_dc_offset(processed)
+    processed = pitch_shift(processed, pitch)
     processed = apply_fades(processed, sample_rate)
     if resolved_target_rms is not None:
         processed = match_loudness(processed, sample_rate, resolved_target_rms)
 
     write_pcm16_wav_atomic(out_path, processed, sample_rate)
+    if play:
+        _run_subprocess(["afplay", str(out_path)], "afplay")
 
     peak = float(np.max(np.abs(processed)))
     rms = compute_active_rms(processed, sample_rate)

@@ -37,6 +37,17 @@ def validate_output_path(
         )
 
 
+def inspect_wav_header(path: Path) -> tuple[int, int]:
+    """Return (sample_rate, nchannels) from a WAV header."""
+    if not path.exists():
+        raise AudioToolsError(f"Input file not found: {path}")
+    try:
+        with wave.open(str(path), "rb") as wf:
+            return wf.getframerate(), wf.getnchannels()
+    except (wave.Error, EOFError, OSError) as exc:
+        raise AudioToolsError(f"Failed to read WAV file '{path}': {exc}") from exc
+
+
 def read_pcm16_wav(path: Path) -> tuple[np.ndarray, int, int]:
     """Read a 16-bit mono or stereo PCM WAV file.
 

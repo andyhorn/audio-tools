@@ -40,6 +40,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="Target active RMS level for loudness matching.",
     )
     finish_parser.add_argument(
+        "--rate",
+        type=int,
+        default=None,
+        help="Target sample rate in Hz (converts via afconvert if different from input).",
+    )
+    finish_parser.add_argument(
+        "--mono",
+        action="store_true",
+        help="Convert stereo input to mono via afconvert.",
+    )
+    finish_parser.add_argument(
+        "--pitch",
+        type=float,
+        default=1.0,
+        help="Pitch shift ratio via linear-interpolation resampling (>1 raises, <1 lowers).",
+    )
+    finish_parser.add_argument(
+        "--play",
+        action="store_true",
+        help="Play the finished output clip via afplay.",
+    )
+    finish_parser.add_argument(
         "-f",
         "--force",
         action="store_true",
@@ -57,6 +79,10 @@ def main(argv: list[str] | None = None) -> int:
             result = finish_clip(
                 args.input,
                 args.out,
+                rate=args.rate,
+                mono=args.mono,
+                pitch=args.pitch,
+                play=args.play,
                 force=args.force,
                 reference_path=args.reference,
                 target_rms=args.rms,
