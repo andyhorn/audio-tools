@@ -10,8 +10,9 @@ from pathlib import Path
 
 import numpy as np
 
-from audio_tools import AudioToolsError
+from audio_tools import AudioToolsError, AudioToolsUsageError
 from audio_tools.files import (
+    apply_edge_fades,
     inspect_wav_header,
     read_pcm16_wav,
     validate_output_path,
@@ -102,8 +103,8 @@ def pitch_shift(samples: np.ndarray, pitch: float) -> np.ndarray:
     """Resample each channel via linear interpolation (>1 raises/shortens, <1 lowers/lengthens)."""
     if pitch == 1.0:
         return samples
-    if pitch <= 0.0:
-        raise AudioToolsError(f"Pitch ratio must be positive, got {pitch}")
+    if not math.isfinite(pitch) or pitch <= 0.0:
+        raise AudioToolsUsageError(f"Pitch ratio must be positive, got {pitch}")
     n_frames, n_channels = samples.shape
     new_len = max(1, int(round(n_frames / pitch)))
     x_old = np.arange(n_frames, dtype=np.float64)
@@ -113,23 +114,13 @@ def pitch_shift(samples: np.ndarray, pitch: float) -> np.ndarray:
 
 def apply_fades(samples: np.ndarray, sample_rate: int) -> np.ndarray:
     """Apply 4 ms linear fade-in and 20 ms cosine fade-out (each capped at len // 4)."""
-    n_frames = len(samples)
-    out = samples.copy()
-    cap = n_frames // 4
-    if cap == 0:
-        return out
-
-    fade_in = min(int(round(FADE_IN_SEC * sample_rate)), cap)
-    if fade_in > 0:
-        ramp_in = np.linspace(0.0, 1.0, fade_in, endpoint=False)[:, None]
-        out[:fade_in] *= ramp_in
-
-    fade_out = min(int(round(FADE_OUT_SEC * sample_rate)), cap)
-    if fade_out > 0:
-        ramp_out = (0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade_out))))[:, None]
-        out[-fade_out:] *= ramp_out
-
-    return out
+    return apply_edge_fades(
+        samples,
+        sample_rate,
+        fade_in_sec=FADE_IN_SEC,
+        fade_out_sec=FADE_OUT_SEC,
+        cosine_out=True,
+    )
 
 
 def match_loudness(
@@ -139,7 +130,7 @@ def match_loudness(
 ) -> np.ndarray:
     """Binary-search a shared gain under soft ceiling 0.9 * tanh(g * x / 0.9)."""
     if not math.isfinite(target_rms) or target_rms <= 0.0:
-        raise AudioToolsError(f"Target RMS must be a positive finite number, got {target_rms}")
+        raise AudioToolsUsageError(f"Target RMS must be a positive finite number, got {target_rms}")
     peak = float(np.max(np.abs(samples)))
     if peak == 0.0:
         return samples.copy()
@@ -219,11 +210,13 @@ def finish_clip(
 ) -> FinishResult:
     """Run the core `audio finish` pipeline and write output atomically."""
     if reference_path is not None and target_rms is not None:
-        raise AudioToolsError("Cannot specify both reference_path and target_rms")
+        raise AudioToolsUsageError("Cannot specify both reference_path and target_rms")
     if rate is not None and rate <= 0:
-        raise AudioToolsError(f"Sample rate must be positive, got {rate}")
-    if pitch <= 0.0:
-        raise AudioToolsError(f"Pitch ratio must be positive, got {pitch}")
+        raise AudioToolsUsageError(f"Sample rate must be positive, got {rate}")
+    if not math.isfinite(pitch) or pitch <= 0.0:
+        raise AudioToolsUsageError(f"Pitch ratio must be positive, got {pitch}")
+    if target_rms is not None and (not math.isfinite(target_rms) or target_rms <= 0.0):
+        raise AudioToolsUsageError(f"Target RMS must be a positive finite number, got {target_rms}")
 
     protected_inputs = [input_path]
     if reference_path is not None:

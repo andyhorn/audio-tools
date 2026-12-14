@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import tempfile
 import wave
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -37,15 +39,22 @@ def validate_output_path(
         )
 
 
-def inspect_wav_header(path: Path) -> tuple[int, int]:
-    """Return (sample_rate, nchannels) from a WAV header."""
+@contextmanager
+def _open_wav_read(path: Path) -> Iterator[wave.Wave_read]:
+    """Open a WAV file for reading with consistent missing/corrupt error handling."""
     if not path.exists():
         raise AudioToolsError(f"Input file not found: {path}")
     try:
         with wave.open(str(path), "rb") as wf:
-            return wf.getframerate(), wf.getnchannels()
+            yield wf
     except (wave.Error, EOFError, OSError) as exc:
         raise AudioToolsError(f"Failed to read WAV file '{path}': {exc}") from exc
+
+
+def inspect_wav_header(path: Path) -> tuple[int, int]:
+    """Return (sample_rate, nchannels) from a WAV header."""
+    with _open_wav_read(path) as wf:
+        return wf.getframerate(), wf.getnchannels()
 
 
 def read_pcm16_wav(path: Path) -> tuple[np.ndarray, int, int]:
@@ -53,18 +62,13 @@ def read_pcm16_wav(path: Path) -> tuple[np.ndarray, int, int]:
 
     Returns (samples_float64_NxC, sample_rate, nchannels).
     """
-    if not path.exists():
-        raise AudioToolsError(f"Input file not found: {path}")
-    try:
-        with wave.open(str(path), "rb") as wf:
-            nchannels = wf.getnchannels()
-            sampwidth = wf.getsampwidth()
-            sample_rate = wf.getframerate()
-            comptype = wf.getcomptype()
-            nframes = wf.getnframes()
-            raw = wf.readframes(nframes)
-    except (wave.Error, EOFError, OSError) as exc:
-        raise AudioToolsError(f"Failed to read WAV file '{path}': {exc}") from exc
+    with _open_wav_read(path) as wf:
+        nchannels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        sample_rate = wf.getframerate()
+        comptype = wf.getcomptype()
+        nframes = wf.getnframes()
+        raw = wf.readframes(nframes)
 
     if comptype != "NONE":
         raise AudioToolsError(f"Unsupported compressed WAV format '{comptype}': {path}")
@@ -110,3 +114,36 @@ def write_pcm16_wav_atomic(
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise
+
+
+def apply_edge_fades(
+    samples: np.ndarray,
+    sample_rate: int,
+    *,
+    fade_in_sec: float,
+    fade_out_sec: float,
+    cosine_out: bool = False,
+) -> np.ndarray:
+    """Apply fade-in and fade-out ramps (each capped at len // 4) to 1D or 2D samples."""
+    out = samples.copy()
+    cap = len(out) // 4
+    if cap == 0:
+        return out
+
+    def _shape(ramp: np.ndarray) -> np.ndarray:
+        return ramp[:, None] if out.ndim == 2 else ramp
+
+    fade_in = min(int(round(fade_in_sec * sample_rate)), cap)
+    if fade_in > 0:
+        ramp_in = np.linspace(0.0, 1.0, fade_in, endpoint=False)
+        out[:fade_in] *= _shape(ramp_in)
+
+    fade_out = min(int(round(fade_out_sec * sample_rate)), cap)
+    if fade_out > 0:
+        if cosine_out:
+            ramp_out = 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade_out)))
+        else:
+            ramp_out = np.linspace(1.0, 0.0, fade_out)
+        out[-fade_out:] *= _shape(ramp_out)
+
+    return out

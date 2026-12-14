@@ -355,8 +355,27 @@ def test_finish_rejects_non_positive_rate_and_pitch(
     inp = write_pcm16_wav(tmp_path / "in.wav", 0.5 * np.sin(2 * np.pi * 440.0 * t), sr)
     out = tmp_path / "out.wav"
 
-    assert main(["finish", str(inp), "--out", str(out), "--rate", "0"]) == 1
+    assert main(["finish", str(inp), "--out", str(out), "--rate", "0"]) == 2
     assert "Sample rate" in capsys.readouterr().err
-    assert main(["finish", str(inp), "--out", str(out), "--pitch", "-1.0"]) == 1
+    assert main(["finish", str(inp), "--out", str(out), "--pitch", "-1.0"]) == 2
     assert "Pitch ratio" in capsys.readouterr().err
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("bad_rms", ["0", "-0.25", "nan", "inf"])
+def test_finish_rejects_invalid_rms_with_exit_2(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    bad_rms: str,
+) -> None:
+    sr = 16000
+    t = np.arange(int(0.050 * sr)) / sr
+    inp = write_pcm16_wav(tmp_path / "in.wav", 0.5 * np.sin(2 * np.pi * 440.0 * t), sr)
+    out = tmp_path / "out.wav"
+
+    rc = main(["finish", str(inp), "--out", str(out), "--rms", bad_rms])
+
+    assert rc == 2
+    assert "Target RMS" in capsys.readouterr().err
+    assert not out.exists()
 

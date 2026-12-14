@@ -9,6 +9,7 @@ import numpy as np
 
 from audio_tools import AudioToolsError, AudioToolsUsageError
 from audio_tools.files import (
+    apply_edge_fades,
     read_pcm16_wav,
     validate_output_path,
     write_pcm16_wav_atomic,
@@ -82,22 +83,6 @@ def _detect_segments(
     return merged
 
 
-def _apply_clip_fades(clip: np.ndarray, sample_rate: int) -> np.ndarray:
-    """Apply 10 ms linear fade-in and fade-out (each capped at len // 4)."""
-    out = clip.copy()
-    cap = len(out) // 4
-    if cap == 0:
-        return out
-
-    fade = min(int(round(FADE_SEC * sample_rate)), cap)
-    if fade > 0:
-        ramp_in = np.linspace(0.0, 1.0, fade, endpoint=False)
-        ramp_out = np.linspace(1.0, 0.0, fade)
-        out[:fade] *= ramp_in
-        out[-fade:] *= ramp_out
-    return out
-
-
 def _normalize_mean_rms(clips: list[np.ndarray]) -> list[np.ndarray]:
     """Normalize all clips to the mean RMS across clips."""
     rms_values = [float(np.sqrt(np.mean(c**2))) for c in clips]
@@ -147,7 +132,14 @@ def split_recording(
     for seg_start, seg_end in kept_segments:
         start = max(0, seg_start - pad_samples)
         end = min(len(mono), seg_end + pad_samples)
-        clips.append(_apply_clip_fades(mono[start:end], sample_rate))
+        clips.append(
+            apply_edge_fades(
+                mono[start:end],
+                sample_rate,
+                fade_in_sec=FADE_SEC,
+                fade_out_sec=FADE_SEC,
+            )
+        )
 
     clips = _normalize_mean_rms(clips)
 
