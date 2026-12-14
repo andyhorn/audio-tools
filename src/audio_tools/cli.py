@@ -25,6 +25,28 @@ def build_parser() -> argparse.ArgumentParser:
     finish_parser.add_argument("input", type=Path, help="Input WAV file path.")
     finish_parser.add_argument("--out", required=True, type=Path, help="Output WAV file path.")
     finish_parser.add_argument(
+        "--rate",
+        type=int,
+        default=None,
+        help="Target sample rate in Hz (converts via afconvert if different from input).",
+    )
+    finish_parser.add_argument(
+        "--mono",
+        action="store_true",
+        help="Convert stereo input to mono via afconvert.",
+    )
+    finish_parser.add_argument(
+        "--pitch",
+        type=float,
+        default=1.0,
+        help="Pitch shift ratio via linear-interpolation resampling (>1 raises, <1 lowers).",
+    )
+    finish_parser.add_argument(
+        "--play",
+        action="store_true",
+        help="Play the finished output clip via afplay.",
+    )
+    finish_parser.add_argument(
         "-f",
         "--force",
         action="store_true",
@@ -39,7 +61,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "finish":
-            result = finish_clip(args.input, args.out, force=args.force)
+            result = finish_clip(
+                args.input,
+                args.out,
+                rate=args.rate,
+                mono=args.mono,
+                pitch=args.pitch,
+                play=args.play,
+                force=args.force,
+            )
             print(result.format_summary())
     except AudioToolsError as exc:
         print(f"error: {exc}", file=sys.stderr)
