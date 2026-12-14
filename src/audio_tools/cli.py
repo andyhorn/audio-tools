@@ -24,6 +24,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     finish_parser.add_argument("input", type=Path, help="Input WAV file path.")
     finish_parser.add_argument("--out", required=True, type=Path, help="Output WAV file path.")
+    loudness_group = finish_parser.add_mutually_exclusive_group()
+    loudness_group.add_argument(
+        "--reference",
+        type=Path,
+        default=None,
+        metavar="REF.wav",
+        help="Reference cue WAV whose active RMS sets the target loudness.",
+    )
+    loudness_group.add_argument(
+        "--rms",
+        type=float,
+        default=None,
+        metavar="LEVEL",
+        help="Target active RMS level for loudness matching.",
+    )
     finish_parser.add_argument(
         "-f",
         "--force",
@@ -39,7 +54,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "finish":
-            result = finish_clip(args.input, args.out, force=args.force)
+            result = finish_clip(
+                args.input,
+                args.out,
+                force=args.force,
+                reference_path=args.reference,
+                target_rms=args.rms,
+            )
             print(result.format_summary())
     except AudioToolsError as exc:
         print(f"error: {exc}", file=sys.stderr)
