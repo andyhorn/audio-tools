@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +22,9 @@ FADE_IN_SEC = 0.004
 FADE_OUT_SEC = 0.020
 ACTIVE_RMS_WINDOW_SEC = 0.020
 ACTIVE_RMS_THRESHOLD_DB = -40.0
+SOFT_CEILING = 0.9
+MAX_DRIVE_MULT = 2.2
+GAIN_SEARCH_ITERS = 24
 
 
 @dataclass(frozen=True)
@@ -33,13 +37,17 @@ class FinishResult:
     nchannels: int
     peak: float
     active_rms: float
+    reference_rms: float | None = None
 
     def format_summary(self) -> str:
         ch_label = "mono" if self.nchannels == 1 else "stereo"
-        return (
+        summary = (
             f"{self.out_path}: {self.duration_sec:.3f}s, {self.sample_rate} Hz, "
             f"{ch_label}, peak={self.peak:.3f}, active_rms={self.active_rms:.3f}"
         )
+        if self.reference_rms is not None:
+            summary += f", reference_rms={self.reference_rms:.3f}"
+        return summary
 
 
 def compute_active_rms(samples: np.ndarray, sample_rate: int) -> float:
@@ -108,19 +116,63 @@ def apply_fades(samples: np.ndarray, sample_rate: int) -> np.ndarray:
     return out
 
 
+def match_loudness(
+    samples: np.ndarray,
+    sample_rate: int,
+    target_rms: float,
+) -> np.ndarray:
+    """Binary-search a shared gain under soft ceiling 0.9 * tanh(g * x / 0.9)."""
+    if not math.isfinite(target_rms) or target_rms <= 0.0:
+        raise AudioToolsError(f"Target RMS must be a positive finite number, got {target_rms}")
+    peak = float(np.max(np.abs(samples)))
+    if peak == 0.0:
+        return samples.copy()
+
+    lo = 0.0
+    hi = MAX_DRIVE_MULT * (SOFT_CEILING / peak)
+    for _ in range(GAIN_SEARCH_ITERS):
+        mid = 0.5 * (lo + hi)
+        candidate = SOFT_CEILING * np.tanh(mid * samples / SOFT_CEILING)
+        if compute_active_rms(candidate, sample_rate) < target_rms:
+            lo = mid
+        else:
+            hi = mid
+
+    gain = 0.5 * (lo + hi)
+    return SOFT_CEILING * np.tanh(gain * samples / SOFT_CEILING)
+
+
 def finish_clip(
     input_path: Path,
     out_path: Path,
     *,
     force: bool = False,
+    reference_path: Path | None = None,
+    target_rms: float | None = None,
 ) -> FinishResult:
     """Run the core `audio finish` pipeline and write output atomically."""
-    validate_output_path(out_path, [input_path], force=force)
+    if reference_path is not None and target_rms is not None:
+        raise AudioToolsError("Cannot specify both reference_path and target_rms")
+
+    protected_inputs = [input_path]
+    if reference_path is not None:
+        protected_inputs.append(reference_path)
+    validate_output_path(out_path, protected_inputs, force=force)
+
     samples, sample_rate, nchannels = read_pcm16_wav(input_path)
+
+    resolved_target_rms = target_rms
+    if reference_path is not None:
+        ref_samples, ref_sr, _ = read_pcm16_wav(reference_path)
+        resolved_target_rms = compute_active_rms(ref_samples, ref_sr)
+        if resolved_target_rms == 0.0:
+            raise AudioToolsError(f"Reference cue is silent: {reference_path}")
 
     processed = trim_silence(samples, sample_rate)
     processed = remove_dc_offset(processed)
     processed = apply_fades(processed, sample_rate)
+    if resolved_target_rms is not None:
+        processed = match_loudness(processed, sample_rate, resolved_target_rms)
 
     write_pcm16_wav_atomic(out_path, processed, sample_rate)
 
@@ -133,4 +185,5 @@ def finish_clip(
         nchannels=nchannels,
         peak=peak,
         active_rms=rms,
+        reference_rms=resolved_target_rms,
     )
